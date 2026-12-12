@@ -42,21 +42,34 @@
     detailsItem.submenu = detailsSubmenu;
     menuBuilder.detailsSubmenu = detailsSubmenu;
 
-    // The map is no longer embedded in the menu (WKWebView renders blank inside
-    // NSMenu on macOS 27.2); offer to open it in its own window instead.
-    if (menuBuilder.mapMenuItem.menu) {
-        [menuBuilder.mapMenuItem.menu removeItem:menuBuilder.mapMenuItem];
-    }
-    if (!menuBuilder.mapMenuView.detachedWindowVisible) {
-        [menuBuilder tearDownMapMenuItem];
-    }
+    // The map is embedded as a mirrored snapshot (see SNBMapMirrorView), with an
+    // option to open it in its own window.
+    BOOL detached = menuBuilder.mapMenuView.detachedWindowVisible;
     if (menuBuilder.showMap) {
-        NSMenuItem *openMapItem = [[NSMenuItem alloc] initWithTitle:@"Open Map…"
+        if (menuBuilder.menuIsOpen && !detached) {
+            if (menuBuilder.mapMenuItem.menu && menuBuilder.mapMenuItem.menu != detailsSubmenu) {
+                [menuBuilder.mapMenuItem.menu removeItem:menuBuilder.mapMenuItem];
+            }
+            NSMenuItem *mapItem = [menuBuilder mapMenuItemIfNeeded];
+            if (mapItem && !mapItem.menu) {
+                [detailsSubmenu addItem:mapItem];
+            }
+        } else if (menuBuilder.mapMenuItem.menu) {
+            [menuBuilder.mapMenuItem.menu removeItem:menuBuilder.mapMenuItem];
+        }
+        NSMenuItem *openMapItem = [[NSMenuItem alloc] initWithTitle:@"Open Map in Window…"
                                                              action:@selector(openMapWindow:)
                                                       keyEquivalent:@""];
         openMapItem.target = menuBuilder;
         [detailsSubmenu addItem:openMapItem];
         [detailsSubmenu addItem:[NSMenuItem separatorItem]];
+    } else {
+        if (menuBuilder.mapMenuItem.menu) {
+            [menuBuilder.mapMenuItem.menu removeItem:menuBuilder.mapMenuItem];
+        }
+        if (!detached) {
+            [menuBuilder tearDownMapMenuItem];
+        }
     }
 
     NSString *captureValue = [menuBuilder captureStartDisplayValue];

@@ -8,6 +8,7 @@
 #import "ByteFormatter.h"
 #import "ConfigurationManager.h"
 #import "MapMenuView.h"
+#import "SNBMapMirrorView.h"
 #import "MenuBuilderConstants.h"
 #import "SNBMenuAssetsSectionBuilder.h"
 #import "SNBMenuDetailsSectionBuilder.h"
@@ -67,6 +68,7 @@ static NSString *SNBStoredDeviceName(void) {
 @property (nonatomic, strong) ConfigurationManager *configuration;
 @property (nonatomic, strong) MapMenuView *mapMenuView;
 @property (nonatomic, strong) NSMenuItem *mapMenuItem;
+@property (nonatomic, strong) SNBMapMirrorView *mapMirrorView;
 @property (nonatomic, weak) NSMenu *visualizationSubmenu;
 @property (nonatomic, copy, readwrite) NSString *mapProviderName;
 @property (nonatomic, assign, readwrite) BOOL menuIsOpen;
@@ -330,6 +332,13 @@ static NSSet<NSString *> *SNBLocalIPAddresses(void) {
         _sectionProcessActivityExpanded = YES;
     }
 }
+    if (_showMap) {
+        // Prepare the map before the menu is first opened (see -prepareMapMirror).
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf prepareMapMirror];
+        });
+    }
     return self;
 }
 
@@ -353,6 +362,11 @@ static NSSet<NSString *> *SNBLocalIPAddresses(void) {
     if (_showMap != showMap) {
         _showMap = showMap;
         [[NSUserDefaults standardUserDefaults] setBool:showMap forKey:SNBUserDefaultsKeyShowMap];
+        if (showMap) {
+            [self prepareMapMirror];
+        } else if (!self.mapMenuView.detachedWindowVisible) {
+            [self tearDownMapMenuItem];
+        }
     }
 }
 
@@ -1528,69 +1542,68 @@ static NSSet<NSString *> *SNBLocalIPAddresses(void) {
     }
 }
 
-- (NSMenuItem *)mapMenuItemIfNeeded {
-    if (!self.menuIsOpen) {
-        return nil;
-    }
-    if (!self.mapMenuItem) {
-        ConfigurationManager *config = self.configuration;
-        self.mapMenuView = [[MapMenuView alloc] initWithFrame:NSMakeRect(0, 0, config.menuFixedWidth, config.mapMenuViewHeight)];
-        self.mapMenuView.providerName = self.mapProviderName;
-        self.mapMenuView.delegate = self;
-        self.mapMenuView.translatesAutoresizingMaskIntoConstraints = NO;
-
-        self.mapMenuItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
-        self.mapMenuItem.view = self.mapMenuView;
-
-        [self.mapMenuView addConstraint:[NSLayoutConstraint constraintWithItem:self.mapMenuView
-                                                                     attribute:NSLayoutAttributeWidth
-                                                                     relatedBy:NSLayoutRelationEqual
-                                                                        toItem:nil
-                                                                     attribute:NSLayoutAttributeNotAnAttribute
-                                                                    multiplier:1.0
-                                                                      constant:config.menuFixedWidth]];
-        [self.mapMenuView addConstraint:[NSLayoutConstraint constraintWithItem:self.mapMenuView
-                                                                     attribute:NSLayoutAttributeHeight
-                                                                     relatedBy:NSLayoutRelationEqual
-                                                                        toItem:nil
-                                                                     attribute:NSLayoutAttributeNotAnAttribute
-                                                                    multiplier:1.0
-                                                                      constant:config.mapMenuViewHeight]];
-
-        SNBLogUIDebug("Map menu view created with constraints: width=%.0f, height=%.0f",
-               config.menuFixedWidth, config.mapMenuViewHeight);
-    }
-    return self.mapMenuItem;
-}
-
-// macOS 27.2 does not composite a WKWebView hosted inside an NSMenu (it stays
-// blank white), so the map is shown in its own window instead of in the menu.
-- (void)openMapWindow:(id)sender {
-    (void)sender;
+- (MapMenuView *)ensureMapMenuView {
     if (!self.mapMenuView) {
         ConfigurationManager *config = self.configuration;
         self.mapMenuView = [[MapMenuView alloc] initWithFrame:NSMakeRect(0, 0, config.menuFixedWidth, config.mapMenuViewHeight)];
         self.mapMenuView.providerName = self.mapProviderName;
         self.mapMenuView.delegate = self;
+        if (self.lastTrafficStats) {
+            NSArray<ConnectionTraffic *> *mapConnections = [self cachedMapConnectionsForStats:self.lastTrafficStats];
+            [self.mapMenuView updateWithConnections:mapConnections
+                                 threatIntelResults:self.lastThreatIntelResults ?: @{}
+                                          blockedIPs:self.blockedIPs];
+        }
     }
-    if (self.lastTrafficStats) {
-        NSArray<ConnectionTraffic *> *mapConnections = [self cachedMapConnectionsForStats:self.lastTrafficStats];
-        [self.mapMenuView updateWithConnections:mapConnections
-                             threatIntelResults:self.lastThreatIntelResults ?: @{}
-                                      blockedIPs:self.blockedIPs];
+    return self.mapMenuView;
+}
+
+// macOS 27.2+ does not composite a WKWebView hosted inside an NSMenu (it stays
+// blank white). The live map is therefore kept in a transparent, click-through
+// window and the menu item shows a mirrored snapshot of it (SNBMapMirrorView).
+//
+// The mirror is created while the map setting is on and kept across menu
+// openings: its host window has to be on screen before menu tracking starts,
+// otherwise WebKit never learns the page became visible and the map stays empty.
+- (void)prepareMapMirror {
+    if (!self.showMap || self.mapMirrorView) {
+        return;
     }
-    [self.mapMenuView openDetachedWindow];
-    [NSApp activateIgnoringOtherApps:YES];
+    ConfigurationManager *config = self.configuration;
+    MapMenuView *mapView = [self ensureMapMenuView];
+    NSSize size = NSMakeSize(config.menuFixedWidth, config.mapMenuViewHeight);
+    self.mapMirrorView = [[SNBMapMirrorView alloc] initWithMapView:mapView size:size];
+
+    self.mapMenuItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+    self.mapMenuItem.view = self.mapMirrorView;
+    SNBLogUIDebug("Map menu mirror created: width=%.0f, height=%.0f", size.width, size.height);
+}
+
+- (NSMenuItem *)mapMenuItemIfNeeded {
+    [self prepareMapMirror];
+    return self.mapMenuItem;
+}
+
+- (void)openMapWindow:(id)sender {
+    (void)sender;
+    [[self ensureMapMenuView] openDetachedWindow];
 }
 
 - (void)tearDownMapMenuItem {
     if (self.mapMenuItem) {
+        if (self.mapMenuItem.menu) {
+            [self.mapMenuItem.menu removeItem:self.mapMenuItem];
+        }
         self.mapMenuItem.view = nil;
         self.mapMenuItem = nil;
-    self.mapMenuView = nil;
+    }
+    [self.mapMirrorView invalidate];
+    self.mapMirrorView = nil;
+    if (self.mapMenuView) {
+        self.mapMenuView = nil;
+        SNBLogUIDebug("Map menu view released");
+    }
     self.lastGeolocatedConnectionCount = 0;
-    SNBLogUIDebug("Map menu view released");
-}
 }
 
 - (void)menuWillOpenWithStats:(TrafficStats *)stats {
@@ -2209,9 +2222,7 @@ static NSSet<NSString *> *SNBLocalIPAddresses(void) {
 - (void)menuDidClose {
     self.menuIsOpen = NO;
     SNBLogUIDebug("Status menu closed");
-    if (!self.mapMenuView.detachedWindowVisible) {
-        [self tearDownMapMenuItem];
-    }
+    // The map mirror is kept alive between menu openings (see -prepareMapMirror).
     self.visualizationSubmenu = nil;
     self.detailsSubmenu = nil;
     [self.detailsSectionBuilder reset];

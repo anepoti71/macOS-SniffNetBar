@@ -41,8 +41,10 @@ BOOL SNBConfigurationManagerIsInitializing(void) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        [KeychainManager requestKeychainAccessWithError:nil];
+        // Set before the Keychain call: it can log, and logging reads the
+        // configuration, which would re-enter +sharedManager's dispatch_once.
         sConfigurationManagerInitializing = YES;
+        [KeychainManager requestKeychainAccessWithError:nil];
         [self loadConfiguration];
         sConfigurationManagerInitializing = NO;
     }

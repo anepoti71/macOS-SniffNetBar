@@ -69,7 +69,7 @@ THREATINTEL_SOURCES = ThreatIntel/ThreatIntelModels.m \
                       ThreatIntel/Providers/AbuseIPDBProvider.m \
                       ThreatIntel/Providers/GreyNoiseProvider.m \
                       ThreatIntel/Providers/ShodanProvider.m
-UI_SOURCES = UI/MapMenuView.m UI/MenuBuilder.m UI/MenuBuilder+ThreatDisplay.m UI/TrafficGraphView.m UI/SNBMapRenderer.m UI/SNBMenuDataCache.m UI/SNBMenuTopHostsSectionBuilder.m UI/SNBMenuAssetsSectionBuilder.m UI/SNBMenuThreatsSectionBuilder.m UI/SNBMenuDetailsSectionBuilder.m
+UI_SOURCES = UI/MapMenuView.m UI/MenuBuilder.m UI/MenuBuilder+ThreatDisplay.m UI/TrafficGraphView.m UI/SNBMapRenderer.m UI/SNBMenuDataCache.m UI/SNBMenuTopHostsSectionBuilder.m UI/SNBMenuAssetsSectionBuilder.m UI/SNBMenuThreatsSectionBuilder.m UI/SNBMenuDetailsSectionBuilder.m UI/SNBMapMirrorView.m
 PROMOTION_SOURCES = PromotionAgent/SNBPromotionAgent.m PromotionAgent/SNBPromotionPolicy.m \
                     PromotionAgent/SNBPromotionDecision.m PromotionAgent/SNBPromotionCandidate.m \
                     PromotionAgent/SNBPromotionEvaluator.m PromotionAgent/SNBPromotionLog.m \

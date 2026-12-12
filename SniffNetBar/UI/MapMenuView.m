@@ -251,6 +251,49 @@ static uint64_t SNBHashConnectionTuple(ConnectionTraffic *connection) {
     }];
 }
 
+- (void)injectHoverAtPoint:(NSPoint)point {
+    CGFloat webY = self.webView.bounds.size.height - point.y;
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){"
+        "  var x=%f, y=%f;"
+        "  var el = document.elementFromPoint(x, y);"
+        "  if(el){"
+        "    el.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,cancelable:true,clientX:x,clientY:y,view:window}));"
+        "    el.dispatchEvent(new MouseEvent('mouseover', {bubbles:true,cancelable:true,clientX:x,clientY:y,view:window}));"
+        "  }"
+        "})();",
+        point.x, webY];
+    [self.webView evaluateJavaScript:js completionHandler:nil];
+}
+
+- (void)evaluateMapScript:(NSString *)script {
+    if (script.length == 0) {
+        return;
+    }
+    [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        (void)result;
+        if (error) {
+            SNBLogUIDebug("Map script error: %{public}@", error.localizedDescription);
+        }
+    }];
+}
+
+- (void)takeMapSnapshotWithCompletion:(void (^)(NSImage *image))completion {
+    if (!completion) {
+        return;
+    }
+    if (!self.mapReady) {
+        completion(nil);
+        return;
+    }
+    [self.webView takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+        if (error) {
+            SNBLogUIDebug("Map snapshot failed: %{public}@", error.localizedDescription);
+        }
+        completion(image);
+    }];
+}
+
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     return YES;
 }
@@ -338,9 +381,24 @@ static uint64_t SNBHashConnectionTuple(ConnectionTraffic *connection) {
     }
 }
 
+- (void)bringDetachedWindowToFront {
+    if (!self.detachedWindow) {
+        return;
+    }
+    // Menu bar (LSUIElement) apps are not frontmost, and -activateIgnoringOtherApps:
+    // is a no-op on recent macOS, so the window could open hidden behind other apps.
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else {
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    [self.detachedWindow makeKeyAndOrderFront:nil];
+    [self.detachedWindow orderFrontRegardless];
+}
+
 - (void)openDetachedWindow {
     if (self.detachedWindow) {
-        [self.detachedWindow makeKeyAndOrderFront:nil];
+        [self bringDetachedWindowToFront];
         return;
     }
 
@@ -363,12 +421,13 @@ static uint64_t SNBHashConnectionTuple(ConnectionTraffic *connection) {
     [detachedView loadMapHTML];
     [detachedView updateLayout];
 
+    window.releasedWhenClosed = NO;
     window.contentView = detachedView;
     [window center];
-    [window makeKeyAndOrderFront:nil];
 
     self.detachedWindow = window;
     self.detachedMapView = detachedView;
+    [self bringDetachedWindowToFront];
 
     if (self.lastConnections) {
         [detachedView updateWithConnections:self.lastConnections
@@ -439,6 +498,11 @@ static uint64_t SNBHashConnectionTuple(ConnectionTraffic *connection) {
 
         NSWindow *myWindow = strongSelf.window;
         if (!myWindow) {
+            return event;
+        }
+        // Clicks in our own window reach the web view natively; a click-through
+        // window (the menu mirror's host) must never receive forwarded clicks.
+        if (event.window == myWindow || myWindow.ignoresMouseEvents) {
             return event;
         }
 
