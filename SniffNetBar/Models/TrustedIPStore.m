@@ -459,6 +459,32 @@ NSString *const SNBTrustedIPStoreDidChangeNotification = @"SNBTrustedIPStoreDidC
     }
 
     sqlite3_stmt *stmt = NULL;
+
+    // setTrusted: is called again for IPs whose state has not changed (e.g. each
+    // promotion cycle). Record history only on an actual change, or this table
+    // grows by millions of identical rows.
+    const char *lastSql =
+        "SELECT trusted, reason, auto_action, IFNULL(custom_reason_note, '') FROM trust_history "
+        "WHERE ip = ?1 ORDER BY id DESC LIMIT 1;";
+    if (sqlite3_prepare_v2(self.database, lastSql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, ip.UTF8String, -1, SQLITE_TRANSIENT);
+        BOOL unchanged = NO;
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            unchanged = (sqlite3_column_int(stmt, 0) != 0) == trusted &&
+                        sqlite3_column_int(stmt, 1) == (int)reason &&
+                        (sqlite3_column_int(stmt, 2) != 0) == autoAction &&
+                        [@((const char *)sqlite3_column_text(stmt, 3) ?: "") isEqualToString:(note ?: @"")];
+        }
+        sqlite3_finalize(stmt);
+        stmt = NULL;
+        if (unchanged) {
+            return;
+        }
+    } else {
+        sqlite3_finalize(stmt);
+        stmt = NULL;
+    }
+
     const char *sql =
         "INSERT INTO trust_history "
         "(ip, trusted, reason, custom_reason_note, threat_score_at_decision, verdict_at_decision, auto_action, timestamp) "

@@ -10,8 +10,17 @@
 #import "Logger.h"
 #import <sqlite3.h>
 
+// Raw flow events older than this are pruned. Long-term behaviour lives in the
+// aggregates table and first-seen dates in cluster_first_seen, so only recent
+// events are needed (candidates come from the last 7 days of recommendations).
+static const NSTimeInterval kEventRetention = 14 * 86400;
+static const NSTimeInterval kEventPruneInterval = 6 * 3600;
+// Rows deleted per statement, so one prune never holds the write lock for long.
+static const int kEventPruneBatchSize = 50000;
+
 @interface SNBEventStore ()
 @property (nonatomic, strong) SNBBehaviorDatabase *database;
+@property (nonatomic, assign) NSTimeInterval lastPruneTime; // database.queue only
 @end
 
 @implementation SNBEventStore
@@ -94,9 +103,68 @@
         }
 
         sqlite3_finalize(stmt);
+
+        if (success) {
+            NSMutableDictionary<NSString *, NSNumber *> *firstByCluster = [NSMutableDictionary dictionary];
+            for (SNBFlowEvent *event in events) {
+                NSString *clusterID = SNBClusterIDForEvent(event);
+                double ts = event.start.timeIntervalSince1970;
+                NSNumber *current = firstByCluster[clusterID];
+                if (!current || ts < current.doubleValue) {
+                    firstByCluster[clusterID] = @(ts);
+                }
+            }
+            const char *firstSql =
+                "INSERT INTO cluster_first_seen (cluster_id, first_seen) VALUES (?, ?) "
+                "ON CONFLICT(cluster_id) DO UPDATE SET first_seen = MIN(first_seen, excluded.first_seen);";
+            sqlite3_stmt *firstStmt = NULL;
+            if (sqlite3_prepare_v2(db, firstSql, -1, &firstStmt, NULL) == SQLITE_OK) {
+                for (NSString *clusterID in firstByCluster) {
+                    sqlite3_reset(firstStmt);
+                    sqlite3_bind_text(firstStmt, 1, clusterID.UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_double(firstStmt, 2, firstByCluster[clusterID].doubleValue);
+                    if (sqlite3_step(firstStmt) != SQLITE_DONE) {
+                        success = NO;
+                        break;
+                    }
+                }
+            }
+            sqlite3_finalize(firstStmt);
+        }
+
         sqlite3_exec(db, success ? "COMMIT;" : "ROLLBACK;", NULL, NULL, NULL);
+
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (now - self.lastPruneTime > kEventPruneInterval) {
+            self.lastPruneTime = now;
+            [self pruneEventsOlderThan:now - kEventRetention db:db];
+        }
     });
     return success;
+}
+
+// Runs on database.queue.
+- (void)pruneEventsOlderThan:(NSTimeInterval)cutoff db:(sqlite3 *)db {
+    const char *sql =
+        "DELETE FROM events WHERE id IN "
+        "(SELECT id FROM events WHERE end_ts < ? LIMIT ?);";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return;
+    }
+    int deleted = 0;
+    do {
+        sqlite3_reset(stmt);
+        sqlite3_bind_double(stmt, 1, cutoff);
+        sqlite3_bind_int(stmt, 2, kEventPruneBatchSize);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            break;
+        }
+        deleted = sqlite3_changes(db);
+    } while (deleted == kEventPruneBatchSize);
+    sqlite3_finalize(stmt);
+    sqlite3_exec(db, "PRAGMA incremental_vacuum;", NULL, NULL, NULL);
 }
 
 - (void)ensureSchema {
@@ -153,6 +221,27 @@
     sqlite3_exec(db, "ALTER TABLE events ADD COLUMN abuse_score REAL;", NULL, NULL, NULL);
     sqlite3_exec(db, "ALTER TABLE events ADD COLUMN greynoise_class TEXT;", NULL, NULL, NULL);
     sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_events_cluster_end ON events(cluster_id, end_ts);", NULL, NULL, NULL);
+    sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_events_end ON events(end_ts);", NULL, NULL, NULL);
+
+    // First-seen per cluster survives event pruning. Backfill once from events.
+    sqlite3_exec(db,
+                 "CREATE TABLE IF NOT EXISTS cluster_first_seen ("
+                 "cluster_id TEXT PRIMARY KEY, first_seen REAL NOT NULL);",
+                 NULL, NULL, NULL);
+    sqlite3_stmt *stmt = NULL;
+    BOOL needsBackfill = NO;
+    if (sqlite3_prepare_v2(db, "SELECT NOT EXISTS (SELECT 1 FROM cluster_first_seen);", -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        needsBackfill = sqlite3_column_int(stmt, 0) != 0;
+    }
+    sqlite3_finalize(stmt);
+    if (needsBackfill) {
+        sqlite3_exec(db,
+                     "INSERT INTO cluster_first_seen (cluster_id, first_seen) "
+                     "SELECT cluster_id, MIN(start_ts) FROM events "
+                     "WHERE cluster_id IS NOT NULL AND start_ts IS NOT NULL GROUP BY cluster_id;",
+                     NULL, NULL, NULL);
+    }
 }
 
 - (SNBFlowEvent *)latestEventForClusterID:(NSString *)clusterID
@@ -168,7 +257,9 @@
             return;
         }
 
-        const char *firstSql = "SELECT MIN(start_ts) FROM events WHERE cluster_id = ?;";
+        const char *firstSql =
+            "SELECT COALESCE((SELECT first_seen FROM cluster_first_seen WHERE cluster_id = ?1), "
+            "(SELECT MIN(start_ts) FROM events WHERE cluster_id = ?1));";
         sqlite3_stmt *firstStmt = NULL;
         if (sqlite3_prepare_v2(db, firstSql, -1, &firstStmt, NULL) == SQLITE_OK) {
             sqlite3_bind_text(firstStmt, 1, clusterID.UTF8String, -1, SQLITE_TRANSIENT);

@@ -14,10 +14,22 @@
 @implementation SNBPromotionLogStatistics
 @end
 
+// Retention for the decision audit trail. Older rows are pruned automatically.
+static const NSTimeInterval kPromotionLogRetention = 30 * 86400;
+// How often the retention prune runs (checked on the write path).
+static const NSTimeInterval kPromotionLogPruneInterval = 6 * 3600;
+// An unchanged decision for the same cluster is logged again at most this often.
+static const NSTimeInterval kPromotionLogDedupInterval = 24 * 3600;
+// Upper bound on the in-memory dedup cache.
+static const NSUInteger kPromotionLogDedupCacheLimit = 50000;
+
 @interface SNBPromotionLog ()
 @property (nonatomic, copy) NSString *databasePath;
 @property (nonatomic, assign) sqlite3 *database;
 @property (nonatomic, strong) dispatch_queue_t dbQueue;
+// clusterID -> @[action, ai_assisted, evaluated_at] of the last logged row (dbQueue only)
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *lastLoggedByCluster;
+@property (nonatomic, assign) NSTimeInterval lastPruneTime;
 @end
 
 @implementation SNBPromotionLog
@@ -27,8 +39,13 @@
     if (self) {
         _databasePath = [path copy];
         _dbQueue = dispatch_queue_create("com.sniffnetbar.promotionlog", DISPATCH_QUEUE_SERIAL);
+        _lastLoggedByCluster = [NSMutableDictionary dictionary];
         [self openDatabase];
         [self createTables];
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(_dbQueue, ^{
+            [weakSelf pruneExpiredOnQueue];
+        });
     }
     return self;
 }
@@ -60,6 +77,8 @@
         return NO;
     }
 
+    // Must precede table creation to take effect on a new database file.
+    sqlite3_exec(_database, "PRAGMA auto_vacuum=INCREMENTAL;", NULL, NULL, NULL);
     sqlite3_exec(_database, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
     sqlite3_exec(_database, "PRAGMA synchronous=NORMAL;", NULL, NULL, NULL);
 
@@ -127,6 +146,21 @@
     __block BOOL success = NO;
 
     dispatch_sync(self.dbQueue, ^{
+        double timestamp = decision.evaluatedAt ? [decision.evaluatedAt timeIntervalSinceReferenceDate] : [[NSDate date] timeIntervalSinceReferenceDate];
+
+        // The agent re-evaluates every candidate on each cycle. Logging an
+        // unchanged decision every time grew this table by ~1M rows/day, so
+        // repeat a decision only when it changes or after the dedup interval.
+        NSString *clusterID = decision.clusterID ?: @"";
+        NSArray<NSNumber *> *last = self.lastLoggedByCluster[clusterID];
+        if (last &&
+            last[0].integerValue == (NSInteger)decision.action &&
+            last[1].boolValue == aiAssisted &&
+            timestamp - last[2].doubleValue < kPromotionLogDedupInterval) {
+            success = YES;
+            return;
+        }
+
         const char *sql =
             "INSERT INTO promotion_log (cluster_id, action, reason, confidence, factors_json, blockers_json, ai_assisted, ai_reasoning, evaluated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
@@ -152,7 +186,6 @@
         sqlite3_bind_int(stmt, 7, aiAssisted ? 1 : 0);
         sqlite3_bind_text(stmt, 8, aiReasoning.UTF8String, -1, SQLITE_TRANSIENT);
 
-        double timestamp = decision.evaluatedAt ? [decision.evaluatedAt timeIntervalSinceReferenceDate] : [[NSDate date] timeIntervalSinceReferenceDate];
         sqlite3_bind_double(stmt, 9, timestamp);
 
         result = sqlite3_step(stmt);
@@ -162,6 +195,17 @@
         }
 
         sqlite3_finalize(stmt);
+
+        if (success) {
+            if (self.lastLoggedByCluster.count >= kPromotionLogDedupCacheLimit) {
+                [self.lastLoggedByCluster removeAllObjects];
+            }
+            self.lastLoggedByCluster[clusterID] = @[@((NSInteger)decision.action), @(aiAssisted), @(timestamp)];
+        }
+
+        if ([NSDate date].timeIntervalSinceReferenceDate - self.lastPruneTime > kPromotionLogPruneInterval) {
+            [self pruneExpiredOnQueue];
+        }
     });
 
     return success;
@@ -384,28 +428,49 @@
     return stats.userOverrideRate;
 }
 
+// Runs on dbQueue: drops rows past the retention window and returns freed pages to the OS.
+- (void)pruneExpiredOnQueue {
+    if (!self.database) {
+        return;
+    }
+    self.lastPruneTime = [NSDate date].timeIntervalSinceReferenceDate;
+    // user_overrides is small and records user intent: keep it.
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(self.database, "DELETE FROM promotion_log WHERE evaluated_at < ?;", -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_double(stmt, 1, self.lastPruneTime - kPromotionLogRetention);
+        sqlite3_step(stmt);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_exec(self.database, "PRAGMA incremental_vacuum;", NULL, NULL, NULL);
+}
+
 - (BOOL)pruneOlderThan:(NSDate *)date {
     __block BOOL success = NO;
-
     dispatch_sync(self.dbQueue, ^{
-        double timestamp = [date timeIntervalSinceReferenceDate];
-
-        const char *pruneLogs = "DELETE FROM promotion_log WHERE evaluated_at < ?;";
-        sqlite3_stmt *stmt = NULL;
-        if (sqlite3_prepare_v2(self.database, pruneLogs, -1, &stmt, NULL) == SQLITE_OK) {
-            sqlite3_bind_double(stmt, 1, timestamp);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
-        }
-
-        const char *pruneOverrides = "DELETE FROM user_overrides WHERE override_at < ?;";
-        if (sqlite3_prepare_v2(self.database, pruneOverrides, -1, &stmt, NULL) == SQLITE_OK) {
-            sqlite3_bind_double(stmt, 1, timestamp);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
-            success = YES;
-        }
+        success = [self pruneOnQueueOlderThan:date];
     });
+    return success;
+}
+
+- (BOOL)pruneOnQueueOlderThan:(NSDate *)date {
+    BOOL success = NO;
+    double timestamp = [date timeIntervalSinceReferenceDate];
+
+    const char *pruneLogs = "DELETE FROM promotion_log WHERE evaluated_at < ?;";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(self.database, pruneLogs, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_double(stmt, 1, timestamp);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+
+    const char *pruneOverrides = "DELETE FROM user_overrides WHERE override_at < ?;";
+    if (sqlite3_prepare_v2(self.database, pruneOverrides, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_double(stmt, 1, timestamp);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        success = YES;
+    }
 
     return success;
 }

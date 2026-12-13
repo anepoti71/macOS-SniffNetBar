@@ -37,6 +37,8 @@
         }
         return;
     }
+    // Must precede table creation to take effect on a new database file.
+    sqlite3_exec(self.db, "PRAGMA auto_vacuum=INCREMENTAL;", NULL, NULL, NULL);
     sqlite3_exec(self.db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
     sqlite3_exec(self.db, "PRAGMA synchronous=NORMAL;", NULL, NULL, NULL);
 }

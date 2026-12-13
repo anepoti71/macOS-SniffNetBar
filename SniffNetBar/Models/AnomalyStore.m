@@ -14,6 +14,11 @@
 static const NSUInteger kMaxBatchSize = 100;           // Flush after 100 records
 static const NSTimeInterval kBatchFlushInterval = 5.0; // Flush every 5 seconds
 
+// Per-window rows older than this are pruned; per-IP totals stay in anomaly_ip_stats.
+static const NSTimeInterval kWindowRetention = 30 * 86400;
+static const NSTimeInterval kWindowPruneInterval = 6 * 3600;
+static const int kWindowPruneBatchSize = 50000;
+
 @interface SNBAnomalyWindowBatch : NSObject
 @property (nonatomic, copy) NSString *ipAddress;
 @property (nonatomic, assign) NSTimeInterval windowStart;
@@ -41,6 +46,7 @@ static const NSTimeInterval kBatchFlushInterval = 5.0; // Flush every 5 seconds
 @property (nonatomic, strong) dispatch_queue_t batchQueue;
 @property (nonatomic, strong) dispatch_queue_t dbQueue;
 @property (nonatomic, copy) SNBTimerID flushTimerID;
+@property (nonatomic, assign) NSTimeInterval lastPruneTime; // dbQueue only
 @end
 
 @implementation SNBAnomalyWindowRecord
@@ -211,6 +217,8 @@ static const NSTimeInterval kBatchFlushInterval = 5.0; // Flush every 5 seconds
             self.db = NULL;
         }
     } else {
+        // Must precede table creation to take effect on a new database file.
+        sqlite3_exec(self.db, "PRAGMA auto_vacuum=INCREMENTAL;", NULL, NULL, NULL);
         sqlite3_exec(self.db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
         sqlite3_exec(self.db, "PRAGMA synchronous=NORMAL;", NULL, NULL, NULL);
         sqlite3_busy_timeout(self.db, 2000);
@@ -438,7 +446,41 @@ static const NSTimeInterval kBatchFlushInterval = 5.0; // Flush every 5 seconds
         }
 
         [self endWriteTransactionWithSavepoint:savepointName success:success];
+
+        if (now - self.lastPruneTime > kWindowPruneInterval) {
+            self.lastPruneTime = now;
+            [self pruneWindowsOlderThan:now - kWindowRetention];
+        }
     });
+}
+
+// Runs on dbQueue.
+- (void)pruneWindowsOlderThan:(NSTimeInterval)cutoff {
+    const char *sqls[] = {
+        "DELETE FROM anomaly_windows WHERE id IN "
+        "(SELECT id FROM anomaly_windows WHERE window_start < ? LIMIT ?);",
+        "DELETE FROM anomaly_explanations WHERE id IN "
+        "(SELECT id FROM anomaly_explanations WHERE window_start < ? LIMIT ?);",
+    };
+    for (size_t i = 0; i < sizeof(sqls) / sizeof(sqls[0]); i++) {
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(self.db, sqls[i], -1, &stmt, NULL) != SQLITE_OK) {
+            sqlite3_finalize(stmt);
+            continue;
+        }
+        int deleted = 0;
+        do {
+            sqlite3_reset(stmt);
+            sqlite3_bind_int64(stmt, 1, (sqlite3_int64)cutoff);
+            sqlite3_bind_int(stmt, 2, kWindowPruneBatchSize);
+            if (sqlite3_step(stmt) != SQLITE_DONE) {
+                break;
+            }
+            deleted = sqlite3_changes(self.db);
+        } while (deleted == kWindowPruneBatchSize);
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_exec(self.db, "PRAGMA incremental_vacuum;", NULL, NULL, NULL);
 }
 
 // Public flush method - can be called from any thread
