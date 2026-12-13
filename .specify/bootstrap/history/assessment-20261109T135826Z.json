@@ -1,0 +1,121 @@
+{
+  "generated_at": "2026-11-09T13:58:26.682248Z",
+  "repo_root": "/Users/anepoti/workspace/experiments/macOS-SniffNetBar",
+  "assessed_path": ".",
+  "summary": {
+    "repo_name": "macOS-SniffNetBar",
+    "system_shape": [
+      "tested-codebase"
+    ],
+    "languages": [
+      "javascript",
+      "python"
+    ],
+    "component_count": 0,
+    "endpoint_count": 0,
+    "agentic": false,
+    "tests_present": true,
+    "code_file_count": 5,
+    "monorepo": false
+  },
+  "limits": {
+    "component_samples": 12,
+    "entrypoint_samples": 12,
+    "test_samples": 10,
+    "endpoint_samples": 20,
+    "adr_recommendations": 5,
+    "risk_samples": 5,
+    "open_question_samples": 5,
+    "signal_scan_max_files": 200,
+    "signal_scan_max_chars_per_file": 4000,
+    "signal_scan_max_total_chars": 200000,
+    "scan_budget_scope": "per-detector"
+  },
+  "signals": {
+    "languages": [
+      {
+        "language": "javascript",
+        "file_count": 2
+      },
+      {
+        "language": "python",
+        "file_count": 3
+      }
+    ],
+    "manifests": [],
+    "components": [],
+    "entrypoints": [],
+    "tests": {
+      "present": true,
+      "sample_paths": [
+        "SniffNetBar/Scripts/test_ip_filter.m",
+        "SniffNetBar/Scripts/test_keychain.m",
+        "SniffNetBar/Scripts/test_persistence.m",
+        "SniffNetBar/Tools/test_native_lookup.m",
+        "SniffNetBar/Tools/test_process_lookup.m",
+        "SniffNetBar/Tools/test_threat_intel.m"
+      ],
+      "descriptions": []
+    },
+    "docs": [
+      {
+        "path": "README.md",
+        "kind": "doc"
+      }
+    ],
+    "endpoints": [],
+    "data_signals": [],
+    "deployment_signals": [],
+    "agentic": {
+      "present": false,
+      "hint_paths": [],
+      "openharness_paths": [],
+      "confidence": "none",
+      "keyword_hit_count": 0,
+      "scan": {
+        "eligible_files": 5,
+        "scanned_files": 5,
+        "truncated": false
+      }
+    },
+    "monorepo_services": [],
+    "git_signals": [
+      "b04c8f0 Fix blank map, generic app icon and empty interface list on macOS 27.2",
+      "49f5da0 Replace CARTO basemaps with keyless Esri tile layers",
+      "66c6744 Add showLegitimateConnections feature to user defaults and UI",
+      "16d3c5d Add maxTrustedIPsPerGroup configuration and trusted view mode in MenuBuilder",
+      "ffa1530 Enhance MenuBuilder with trusted IP details functionality",
+      "c2e8d7d Refactor AppCoordinator and UI components to integrate SNBStatusBarManager",
+      "a662342 Add system process whitelist support in scoring configuration",
+      "dddb184 Enhance TrafficStats and MapMenuView functionality",
+      "1515ddf Refactor README.md and enhance SNBAggregateEngine",
+      "c20d84a Enhance development mode for SniffNetBar",
+      "6c4e050 Update logo resources: replace macOS icon and remove obsolete images",
+      "44ee916 Refactor logo resources and update Makefile paths",
+      "fbf317d Update window title in MapMenuView to reflect new branding as \"SniffNetBar MapToolbox\"",
+      "7707f24 Update configuration values and enhance UI elements for map menu",
+      "2f90152 Enhance map toolbar and overflow panel functionality",
+      "9144d59 Add detached window functionality for map view",
+      "35bf2fd Add map action handling and enhance IP details in UI",
+      "326634d Refine README.md to clarify that macOS-SniffNetBar does not use Network Extension entitlements, while maintaining its method of identifying connections through libpcap capture and a privileged helper.",
+      "2a282ff Update README.md to reflect the project name change to macOS-SniffNetBar and clarify the inspiration from the original Sniffnet codebase.",
+      "7a97808 Revise README.md to improve project description and feature clarity, emphasizing live network monitoring, enhanced packet analysis, and the addition of agentic decision-making and machine learning for threat detection.",
+      "b5fcb82 Update README.md to enhance project description, highlighting features such as process-level visibility, geo map, and machine learning capabilities.",
+      "9d2d50d migration"
+    ]
+  },
+  "artifact_recommendations": {
+    "spec_slug": "001-macos-sniffnetbar-bootstrap",
+    "spec_title": "Macos Sniffnetbar bootstrap",
+    "needs_eval_plan": false,
+    "needs_harness_strategy": false,
+    "needs_deployment_strategy": false,
+    "needs_data_pipeline_section": false,
+    "recommended_adrs": []
+  },
+  "risks": [],
+  "open_questions": [
+    "Which user-facing workflow or business capability should this bootstrap spec cover first?",
+    "Which parts of the codebase are legacy, experimental, or explicitly out of scope for the first governed spec?"
+  ]
+}

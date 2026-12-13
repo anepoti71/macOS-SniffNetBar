@@ -1,0 +1,8 @@
+{
+  "_cached_at": 1797101062.077537,
+  "hooks_active": {
+    "pre_commit": true,
+    "pre_push": true
+  },
+  "tools_configured": true
+}
